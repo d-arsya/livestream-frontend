@@ -1,20 +1,13 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { FullscreenButton, Icon, ICONS } from "@/components/ui";
+import { FAB, Icon, ICONS } from "@/components/ui";
 import { getConfig, getStatus, playWHEP, type ClientConfig, type Session } from "@/lib/webrtc";
 
 type State = "connecting" | "live" | "offline" | "reconnecting";
 
 const POLL_MS = 3000;
 const CONNECT_GRACE_MS = 8000; // how long a session may sit un-connected before we rebuild it
-
-const BADGE: Record<State, { label: string; className: string }> = {
-  connecting: { label: "Menghubungkan…", className: "bg-amber-500" },
-  live: { label: "LIVE", className: "bg-red-600" },
-  offline: { label: "Offline", className: "bg-zinc-600" },
-  reconnecting: { label: "Menyambung ulang…", className: "bg-amber-500" },
-};
 
 export default function ViewerPage() {
   const videoRef = useRef<HTMLVideoElement>(null);
@@ -87,26 +80,27 @@ export default function ViewerPage() {
 
     void tick();
     const timer = setInterval(tick, POLL_MS);
+    // Closing the tab: release the WHEP session now so the broadcaster's viewer count drops right away.
+    window.addEventListener("pagehide", teardown);
     return () => {
       cancelled = true;
       clearInterval(timer);
+      window.removeEventListener("pagehide", teardown);
       teardown();
     };
   }, []);
 
-  const unmute = () => {
+  const toggleMute = () => {
     const v = videoRef.current;
     if (!v) return;
-    v.muted = false;
-    setMuted(false);
+    v.muted = !muted;
+    setMuted(!muted);
     v.play().catch(() => {});
   };
 
-  const badge = BADGE[state];
-
   return (
-    <main className="fixed inset-0 overflow-hidden bg-black text-white">
-      {/* Full-screen, live only: no controls, no seeking. */}
+    <main data-state={state} className="fixed inset-0 overflow-hidden bg-black text-white">
+      {/* Video only: no controls, no seeking, no overlays while live. */}
       <video
         ref={videoRef}
         autoPlay
@@ -116,44 +110,16 @@ export default function ViewerPage() {
         aria-label="Siaran langsung"
       />
 
-      {state !== "live" && (
-        <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 p-6 text-center">
-          {state === "offline" ? (
-            <>
-              <p className="text-lg font-medium">Siaran belum dimulai</p>
-              <p className="text-sm text-zinc-400">Halaman ini akan tersambung otomatis saat siaran mulai.</p>
-            </>
-          ) : (
-            <p className="text-sm text-zinc-300">{badge.label}</p>
-          )}
-        </div>
-      )}
-
-      {/* Floating top bar */}
-      <div className="absolute inset-x-0 top-0 flex items-start justify-between gap-3 bg-linear-to-b from-black/60 to-transparent px-4 pb-8 pt-[max(1rem,env(safe-area-inset-top))]">
-        <div className="flex items-center gap-3">
-          <h1 className="text-base font-semibold tracking-tight drop-shadow">Pantau Live</h1>
-          <span
-            className={`inline-flex items-center gap-2 rounded-full px-3 py-1 text-xs font-bold uppercase ${badge.className}`}
-            aria-live="polite"
-          >
-            {state === "live" && <span className="h-2 w-2 animate-pulse rounded-full bg-white" />}
-            {badge.label}
-          </span>
-        </div>
-        <FullscreenButton />
-      </div>
-
-      {state === "live" && muted && (
-        <button
-          type="button"
-          onClick={unmute}
-          className="absolute bottom-[max(1.5rem,env(safe-area-inset-bottom))] left-1/2 flex -translate-x-1/2 items-center gap-2 rounded-full bg-white px-6 py-3 text-sm font-semibold text-black shadow-xl hover:bg-zinc-200 focus:outline-none focus-visible:ring-4 focus-visible:ring-white/50"
-        >
-          <Icon d={ICONS.volume} className="h-5 w-5" />
-          Aktifkan Suara
-        </button>
-      )}
+      {/* The only control: floating mute/unmute (starts muted so autoplay is allowed). */}
+      <button
+        type="button"
+        onClick={toggleMute}
+        className={`${FAB} absolute right-4 bottom-[max(1rem,env(safe-area-inset-bottom))]`}
+        aria-label={muted ? "Nyalakan suara" : "Matikan suara"}
+        title={muted ? "Nyalakan suara" : "Matikan suara"}
+      >
+        <Icon d={muted ? ICONS.volumeOff : ICONS.volume} />
+      </button>
     </main>
   );
 }

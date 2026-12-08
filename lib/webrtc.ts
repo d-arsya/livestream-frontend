@@ -35,7 +35,7 @@ export async function countCameras(): Promise<number> {
 const ICE_GATHER_TIMEOUT_MS = 2000;
 
 export type ClientConfig = { whipUrl: string; whepUrl: string; iceServers: RTCIceServer[] };
-export type StreamStatus = { live: boolean; viewers: number; since: string | null };
+export type StreamStatus = { live: boolean; since: string | null };
 export type Session = { pc: RTCPeerConnection; stop: () => void };
 
 export class HttpError extends Error {
@@ -55,6 +55,54 @@ async function getJSON<T>(path: string): Promise<T> {
 
 export const getConfig = () => getJSON<ClientConfig>("/api/config");
 export const getStatus = () => getJSON<StreamStatus>("/api/stream/status");
+
+// Broadcaster only: viewer count is never exposed to viewers.
+export async function getBroadcastStats(token: string): Promise<{ live: boolean; viewers: number }> {
+  const res = await fetch(API_URL + "/api/broadcast/stats", { cache: "no-store", headers: { Authorization: `Bearer ${token}` } });
+  if (!res.ok) throw new HttpError(res.status, `HTTP ${res.status}`);
+  return res.json();
+}
+
+export type SendQuality = {
+  level: "baik" | "sedang" | "buruk";
+  kbps: number;
+  fps: number;
+  width: number;
+  height: number;
+  rttMs: number | null;
+  lossPct: number | null;
+  limitation: string; // "none" | "bandwidth" | "cpu" | "other"
+};
+
+// Outgoing video quality from the publisher's own getStats(); call it periodically (bitrate needs two samples).
+export function qualityMeter(pc: RTCPeerConnection) {
+  let prev: { bytes: number; ts: number } | null = null;
+  return async (): Promise<SendQuality | null> => {
+    const all = [...(await pc.getStats()).values()];
+    const out = all.find((r) => r.type === "outbound-rtp" && r.kind === "video");
+    if (!out) return null;
+    const remote = all.find((r) => r.type === "remote-inbound-rtp" && r.kind === "video");
+    const pair = all.find((r) => r.type === "candidate-pair" && r.nominated && r.state === "succeeded");
+    const kbps = prev ? Math.round(((out.bytesSent - prev.bytes) * 8) / (out.timestamp - prev.ts)) : 0;
+    prev = { bytes: out.bytesSent, ts: out.timestamp };
+    const rtt = remote?.roundTripTime ?? pair?.currentRoundTripTime;
+    const q: SendQuality = {
+      level: "baik",
+      kbps,
+      fps: Math.round(out.framesPerSecond ?? 0),
+      width: out.frameWidth ?? 0,
+      height: out.frameHeight ?? 0,
+      rttMs: rtt == null ? null : Math.round(rtt * 1000),
+      lossPct: remote?.fractionLost == null ? null : Math.round(remote.fractionLost * 1000) / 10,
+      limitation: out.qualityLimitationReason ?? "none",
+    };
+    const loss = q.lossPct ?? 0;
+    const rttMs = q.rttMs ?? 0;
+    if (loss > 5 || rttMs > 400 || q.fps < 15 || (prev && kbps > 0 && kbps < 300)) q.level = "buruk";
+    else if (loss > 2 || rttMs > 200 || q.fps < 24 || q.limitation !== "none") q.level = "sedang";
+    return q;
+  };
+}
 
 export async function checkBroadcastToken(token: string): Promise<boolean> {
   const res = await fetch(API_URL + "/api/broadcast/auth", {
@@ -109,7 +157,7 @@ function session(pc: RTCPeerConnection, resource: string | null, headers: Record
       stopped = true;
       pc.close();
       // Tell MediaMTX right away instead of waiting for the ICE timeout.
-      if (resource) fetch(resource, { method: "DELETE", headers }).catch(() => {});
+      if (resource) fetch(resource, { method: "DELETE", headers, keepalive: true }).catch(() => {}); // keepalive: survives tab close
     },
   };
 }

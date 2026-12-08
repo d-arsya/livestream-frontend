@@ -1,5 +1,28 @@
 @import "tailwindcss";
 
+@theme {
+  /* /cam: viewer count bump + floating "+1" when the audience changes */
+  --animate-pop: pop 700ms ease-out;
+  --animate-float-up: float-up 2.2s ease-out forwards;
+  --animate-flash: flash 1s ease-out;
+
+  @keyframes pop {
+    0% { transform: scale(1); }
+    30% { transform: scale(1.4); }
+    100% { transform: scale(1); }
+  }
+  @keyframes float-up {
+    0% { opacity: 0; transform: translateY(10px) scale(0.9); }
+    15% { opacity: 1; transform: translateY(0) scale(1); }
+    75% { opacity: 1; }
+    100% { opacity: 0; transform: translateY(-36px); }
+  }
+  @keyframes flash {
+    0% { box-shadow: 0 0 0 0 currentColor; }
+    100% { box-shadow: 0 0 0 18px transparent; }
+  }
+}
+
 @theme inline {
   --font-sans: var(--font-geist-sans);
   --font-mono: var(--font-geist-mono);

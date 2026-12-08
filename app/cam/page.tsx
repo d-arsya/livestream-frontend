@@ -5,14 +5,29 @@ import { FAB, FullscreenButton, Icon, ICONS } from "@/components/ui";
 import {
   checkBroadcastToken,
   countCameras,
+  getBroadcastStats,
   getConfig,
   HttpError,
   nextCameraTrack,
   publishWHIP,
+  qualityMeter,
   reopenCamera,
   VIDEO_CONSTRAINTS,
+  type SendQuality,
   type Session,
 } from "@/lib/webrtc";
+
+const STATS_MS = 2000;
+
+const QUALITY_STYLE: Record<SendQuality["level"], { dot: string; label: string }> = {
+  baik: { dot: "bg-emerald-400", label: "Baik" },
+  sedang: { dot: "bg-amber-400", label: "Sedang" },
+  buruk: { dot: "bg-red-500", label: "Buruk" },
+};
+
+const LIMITATION: Record<string, string> = { bandwidth: "dibatasi jaringan", cpu: "dibatasi CPU", other: "dibatasi" };
+
+const fmtRate = (kbps: number) => (kbps >= 1000 ? `${(kbps / 1000).toFixed(1)} Mbps` : `${kbps} kbps`);
 
 type Conn = RTCPeerConnectionState | "idle";
 
@@ -38,11 +53,13 @@ export default function CamPage() {
   const [token, setToken] = useState<string | null>(null);
   const [cameraOn, setCameraOn] = useState(false);
   const [canSwitch, setCanSwitch] = useState(false);
-  const [mirror, setMirror] = useState(false);
   const [live, setLive] = useState(false);
   const [conn, setConn] = useState<Conn>("idle");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [viewers, setViewers] = useState<number | null>(null);
+  const [delta, setDelta] = useState<{ n: number; id: number } | null>(null);
+  const [quality, setQuality] = useState<SendQuality | null>(null);
 
   // Keep the phone screen on while live; the OS kills the camera when the screen sleeps.
   const lockScreen = async () => {
@@ -66,11 +83,41 @@ export default function CamPage() {
     };
   }, []);
 
+  // While live: viewer count (backend, from MediaMTX memory) + outgoing quality (local getStats).
+  useEffect(() => {
+    const pc = sessionRef.current?.pc;
+    if (!live || !token || !pc) return;
+    const measure = qualityMeter(pc);
+    let prev: number | null = null;
+    let cancelled = false;
+    const tick = async () => {
+      try {
+        const q = await measure();
+        if (!cancelled) setQuality(q);
+      } catch {
+        // pc closed mid-poll
+      }
+      try {
+        const { viewers: n } = await getBroadcastStats(token);
+        if (cancelled) return;
+        if (prev !== null && n !== prev) setDelta({ n: n - prev, id: Date.now() });
+        prev = n;
+        setViewers(n);
+      } catch {
+        // keep the last known count; next poll retries
+      }
+    };
+    void tick();
+    const timer = setInterval(tick, STATS_MS);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, [live, token]);
+
   const showStream = (stream: MediaStream) => {
     streamRef.current = stream;
     if (videoRef.current) videoRef.current.srcObject = stream;
-    // Mirror the self-view like a selfie camera; viewers always get the unmirrored image.
-    setMirror(stream.getVideoTracks()[0]?.getSettings().facingMode !== "environment");
   };
 
   const login = async (e: FormEvent) => {
@@ -157,6 +204,9 @@ export default function CamPage() {
     wakeLockRef.current = null;
     setLive(false);
     setConn("idle");
+    setViewers(null);
+    setDelta(null);
+    setQuality(null);
   };
 
   const startLive = async () => {
@@ -231,7 +281,7 @@ export default function CamPage() {
         autoPlay
         playsInline
         muted
-        className={`absolute inset-0 h-full w-full object-contain ${mirror ? "-scale-x-100" : ""}`}
+        className="absolute inset-0 h-full w-full object-contain" // not mirrored: identical to what viewers see
         aria-label="Pratinjau kamera"
       />
       {!cameraOn && <p className="absolute inset-0 flex items-center justify-center text-sm text-zinc-400">Kamera mati</p>}
@@ -250,6 +300,56 @@ export default function CamPage() {
         </div>
         <FullscreenButton />
       </div>
+
+      {live && (
+        <div className="absolute left-4 top-[max(4.5rem,calc(env(safe-area-inset-top)+3.5rem))] flex flex-col items-start gap-2">
+          {/* Viewer count: bumps and flashes when someone joins or leaves */}
+          <div className="relative">
+            <div
+              key={`count-${delta?.id ?? 0}`}
+              className={`flex items-center gap-2 rounded-full bg-black/60 px-3 py-1.5 text-sm font-semibold backdrop-blur-md ${
+                delta ? `motion-safe:animate-flash ${delta.n > 0 ? "text-emerald-400" : "text-amber-400"}` : ""
+              }`}
+              aria-live="polite"
+              aria-label={`${viewers ?? 0} penonton`}
+            >
+              <Icon d={ICONS.eye} className="h-4 w-4" />
+              <span key={viewers ?? "-"} className="inline-block min-w-4 text-center text-white motion-safe:animate-pop">
+                {viewers ?? "–"}
+              </span>
+              <span className="text-xs font-normal text-zinc-300">penonton</span>
+            </div>
+            {delta && (
+              <span
+                key={`delta-${delta.id}`}
+                className={`pointer-events-none absolute left-full top-0 ml-2 whitespace-nowrap rounded-full px-2.5 py-1 text-xs font-bold text-black motion-safe:animate-float-up ${
+                  delta.n > 0 ? "bg-emerald-400" : "bg-amber-400"
+                }`}
+              >
+                {delta.n > 0 ? `+${delta.n}` : `−${-delta.n}`} penonton
+              </span>
+            )}
+          </div>
+
+          {/* Outgoing video quality */}
+          {quality && (
+            <div className="rounded-xl bg-black/60 px-3 py-2 text-xs backdrop-blur-md">
+              <div className="flex items-center gap-2 font-semibold">
+                <span className={`h-2.5 w-2.5 rounded-full ${QUALITY_STYLE[quality.level].dot}`} />
+                Kualitas kirim: {QUALITY_STYLE[quality.level].label}
+                {quality.limitation !== "none" && (
+                  <span className="font-normal text-zinc-400">({LIMITATION[quality.limitation] ?? quality.limitation})</span>
+                )}
+              </div>
+              <div className="mt-1 text-zinc-300 tabular-nums">
+                {quality.width}×{quality.height} · {quality.fps} fps · {fmtRate(quality.kbps)}
+                {quality.rttMs !== null && ` · RTT ${quality.rttMs} ms`}
+                {quality.lossPct !== null && ` · loss ${quality.lossPct}%`}
+              </div>
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Floating bottom controls */}
       <div className="absolute inset-x-0 bottom-0 flex flex-col items-center gap-3 bg-linear-to-t from-black/60 to-transparent px-4 pt-10 pb-[max(1.5rem,env(safe-area-inset-bottom))]">
