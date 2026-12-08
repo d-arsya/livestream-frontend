@@ -5,6 +5,7 @@
   --animate-pop: pop 700ms ease-out;
   --animate-float-up: float-up 2.2s ease-out forwards;
   --animate-flash: flash 1s ease-out;
+  --animate-burst: burst 2s ease-out forwards;
 
   @keyframes pop {
     0% { transform: scale(1); }
@@ -16,6 +17,12 @@
     15% { opacity: 1; transform: translateY(0) scale(1); }
     75% { opacity: 1; }
     100% { opacity: 0; transform: translateY(-36px); }
+  }
+  @keyframes burst {
+    0% { opacity: 0; transform: scale(0.96); }
+    10% { opacity: 1; transform: scale(1); }
+    70% { opacity: 1; }
+    100% { opacity: 0; }
   }
   @keyframes flash {
     0% { box-shadow: 0 0 0 0 currentColor; }

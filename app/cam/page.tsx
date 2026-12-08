@@ -88,6 +88,13 @@ export default function CamPage() {
     const pc = sessionRef.current?.pc;
     if (!live || !token || !pc) return;
     const measure = qualityMeter(pc);
+    // Broadcaster already clicked to go live, so autoplay is allowed here.
+    const joinSound = new Audio("/sounds/viewer-join.wav");
+    const leaveSound = new Audio("/sounds/viewer-leave.wav");
+    const play = (a: HTMLAudioElement) => {
+      a.currentTime = 0;
+      void a.play().catch(() => {});
+    };
     let prev: number | null = null;
     let cancelled = false;
     const tick = async () => {
@@ -100,7 +107,10 @@ export default function CamPage() {
       try {
         const { viewers: n } = await getBroadcastStats(token);
         if (cancelled) return;
-        if (prev !== null && n !== prev) setDelta({ n: n - prev, id: Date.now() });
+        if (prev !== null && n !== prev) {
+          setDelta({ n: n - prev, id: Date.now() });
+          play(n > prev ? joinSound : leaveSound);
+        }
         prev = n;
         setViewers(n);
       } catch {
@@ -285,6 +295,20 @@ export default function CamPage() {
         aria-label="Pratinjau kamera"
       />
       {!cameraOn && <p className="absolute inset-0 flex items-center justify-center text-sm text-zinc-400">Kamera mati</p>}
+
+      {/* Near-fullscreen join/leave flash, fades out on its own */}
+      {live && delta && (
+        <div
+          key={`burst-${delta.id}`}
+          aria-hidden
+          className={`pointer-events-none absolute inset-4 z-10 flex animate-burst flex-col items-center justify-center rounded-3xl text-black ${
+            delta.n > 0 ? "bg-emerald-400/85" : "bg-amber-400/85"
+          }`}
+        >
+          <span className="text-[28vmin] font-black leading-none">{delta.n > 0 ? `+${delta.n}` : `−${-delta.n}`}</span>
+          <span className="mt-2 text-[7vmin] font-bold">{delta.n > 0 ? "penonton masuk" : "penonton keluar"}</span>
+        </div>
+      )}
 
       {/* Floating top bar */}
       <div className="absolute inset-x-0 top-0 flex items-start justify-between gap-3 bg-linear-to-b from-black/60 to-transparent px-4 pb-8 pt-[max(1rem,env(safe-area-inset-top))]">
