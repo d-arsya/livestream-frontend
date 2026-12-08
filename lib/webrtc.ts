@@ -208,3 +208,34 @@ export async function playWHEP(cfg: ClientConfig, onStream: (stream: MediaStream
     throw e;
   }
 }
+
+const HEARTBEAT_MS = 5000; // backend forgets a silent tab after 15 s
+
+// Viewer presence for the broadcaster's count. One browser = one viewer (id shared by all
+// tabs via localStorage); only a visible tab counts. Hidden/closed tabs leave immediately.
+// Returns a cleanup function.
+export function startPresence(): () => void {
+  let browser = localStorage.getItem("viewerId");
+  if (!browser) {
+    browser = crypto.randomUUID();
+    localStorage.setItem("viewerId", browser);
+  }
+  // text/plain body = simple CORS request (no preflight), also what sendBeacon sends
+  const body = JSON.stringify({ browser, tab: crypto.randomUUID() });
+  const beat = () => {
+    if (document.visibilityState === "visible")
+      fetch(API_URL + "/api/viewer/heartbeat", { method: "POST", body, keepalive: true }).catch(() => {});
+  };
+  const leave = () => navigator.sendBeacon(API_URL + "/api/viewer/leave", body);
+  const onVisibility = () => (document.visibilityState === "visible" ? beat() : leave());
+  beat();
+  const timer = setInterval(beat, HEARTBEAT_MS);
+  document.addEventListener("visibilitychange", onVisibility);
+  window.addEventListener("pagehide", leave);
+  return () => {
+    clearInterval(timer);
+    document.removeEventListener("visibilitychange", onVisibility);
+    window.removeEventListener("pagehide", leave);
+    leave();
+  };
+}
