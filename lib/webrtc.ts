@@ -1,0 +1,139 @@
+// Native-browser WHIP publisher and WHEP player (no SDK), plus backend API calls.
+
+export const API_URL = (process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8080").replace(/\/+$/, "");
+
+// One light profile, passed through by MediaMTX untouched (no server transcoding).
+export const VIDEO_CONSTRAINTS: MediaTrackConstraints = {
+  width: { ideal: 1280 },
+  height: { ideal: 720 },
+  frameRate: { ideal: 30, max: 30 },
+};
+const VIDEO_MAX_BITRATE = 2_500_000; // bps; the browser's congestion control can still go lower
+const ICE_GATHER_TIMEOUT_MS = 2000;
+
+export type ClientConfig = { whipUrl: string; whepUrl: string; iceServers: RTCIceServer[] };
+export type StreamStatus = { live: boolean; viewers: number; since: string | null };
+export type Session = { pc: RTCPeerConnection; stop: () => void };
+
+export class HttpError extends Error {
+  constructor(
+    public status: number,
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
+async function getJSON<T>(path: string): Promise<T> {
+  const res = await fetch(API_URL + path, { cache: "no-store" });
+  if (!res.ok) throw new HttpError(res.status, `${path}: HTTP ${res.status}`);
+  return res.json() as Promise<T>;
+}
+
+export const getConfig = () => getJSON<ClientConfig>("/api/config");
+export const getStatus = () => getJSON<StreamStatus>("/api/stream/status");
+
+export async function checkBroadcastToken(token: string): Promise<boolean> {
+  const res = await fetch(API_URL + "/api/broadcast/auth", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ token }),
+  });
+  if (res.status === 401) return false;
+  if (!res.ok) throw new HttpError(res.status, `HTTP ${res.status}`);
+  return true;
+}
+
+// Non-trickle ICE: wait (capped) for local candidates so a single POST carries the whole offer.
+function waitIceGathering(pc: RTCPeerConnection): Promise<void> {
+  if (pc.iceGatheringState === "complete") return Promise.resolve();
+  return new Promise((resolve) => {
+    const done = () => {
+      clearTimeout(timer);
+      pc.removeEventListener("icegatheringstatechange", onChange);
+      resolve();
+    };
+    const onChange = () => {
+      if (pc.iceGatheringState === "complete") done();
+    };
+    const timer = setTimeout(done, ICE_GATHER_TIMEOUT_MS);
+    pc.addEventListener("icegatheringstatechange", onChange);
+  });
+}
+
+// POST the SDP offer (WHIP/WHEP), apply the answer, return the session resource URL.
+async function negotiate(pc: RTCPeerConnection, url: string, headers: Record<string, string>) {
+  await pc.setLocalDescription(await pc.createOffer());
+  await waitIceGathering(pc);
+  const res = await fetch(url, {
+    method: "POST",
+    headers: { "Content-Type": "application/sdp", ...headers },
+    body: pc.localDescription!.sdp,
+  });
+  const body = await res.text();
+  if (res.status !== 201) throw new HttpError(res.status, body.trim() || `HTTP ${res.status}`);
+  await pc.setRemoteDescription({ type: "answer", sdp: body });
+  const location = res.headers.get("Location");
+  return location ? new URL(location, url).toString() : null;
+}
+
+function session(pc: RTCPeerConnection, resource: string | null, headers: Record<string, string>): Session {
+  let stopped = false;
+  return {
+    pc,
+    stop: () => {
+      if (stopped) return;
+      stopped = true;
+      pc.close();
+      // Tell MediaMTX right away instead of waiting for the ICE timeout.
+      if (resource) fetch(resource, { method: "DELETE", headers }).catch(() => {});
+    },
+  };
+}
+
+// H.264 first: hardware encode on phones and decodable by every viewer browser (incl. iOS Safari).
+function preferH264(transceiver: RTCRtpTransceiver) {
+  const codecs = RTCRtpReceiver.getCapabilities?.("video")?.codecs;
+  if (!codecs || !transceiver.setCodecPreferences) return;
+  const isH264 = (c: RTCRtpCodec) => c.mimeType.toLowerCase() === "video/h264";
+  const rank = (c: RTCRtpCodec) =>
+    (/packetization-mode=1/.test(c.sdpFmtpLine ?? "") ? 0 : 1) + (/profile-level-id=42e01f/.test(c.sdpFmtpLine ?? "") ? 0 : 2);
+  const h264 = codecs.filter(isH264).sort((a, b) => rank(a) - rank(b));
+  if (h264.length) transceiver.setCodecPreferences([...h264, ...codecs.filter((c) => !isH264(c))]);
+}
+
+export async function publishWHIP(cfg: ClientConfig, token: string, stream: MediaStream): Promise<Session> {
+  const pc = new RTCPeerConnection({ iceServers: cfg.iceServers });
+  for (const track of stream.getTracks()) {
+    const transceiver = pc.addTransceiver(track, {
+      direction: "sendonly",
+      streams: [stream],
+      sendEncodings: track.kind === "video" ? [{ maxBitrate: VIDEO_MAX_BITRATE, maxFramerate: 30 }] : undefined,
+    });
+    if (track.kind === "video") preferH264(transceiver);
+  }
+  const headers = { Authorization: `Bearer ${token}` };
+  try {
+    return session(pc, await negotiate(pc, cfg.whipUrl, headers), headers);
+  } catch (e) {
+    pc.close();
+    throw e;
+  }
+}
+
+export async function playWHEP(cfg: ClientConfig, onStream: (stream: MediaStream) => void): Promise<Session> {
+  const pc = new RTCPeerConnection({ iceServers: cfg.iceServers });
+  pc.addTransceiver("video", { direction: "recvonly" });
+  pc.addTransceiver("audio", { direction: "recvonly" });
+  const stream = new MediaStream();
+  pc.ontrack = (e) => {
+    stream.addTrack(e.track);
+    onStream(stream);
+  };
+  try {
+    return session(pc, await negotiate(pc, cfg.whepUrl, {}), {});
+  } catch (e) {
+    pc.close();
+    throw e;
+  }
+}
