@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { FullscreenButton, Icon, ICONS } from "@/components/ui";
 import { getConfig, getStatus, playWHEP, type ClientConfig, type Session } from "@/lib/webrtc";
 
 type State = "connecting" | "live" | "offline" | "reconnecting";
@@ -104,54 +105,55 @@ export default function ViewerPage() {
   const badge = BADGE[state];
 
   return (
-    <main className="flex min-h-dvh flex-col bg-black text-white">
-      <header className="flex items-center justify-between px-4 py-3 sm:px-6">
-        <h1 className="text-lg font-semibold tracking-tight">Pantau Live</h1>
-        <span
-          className={`inline-flex items-center gap-2 rounded-full px-3 py-1 text-xs font-bold uppercase ${badge.className}`}
-          aria-live="polite"
-        >
-          {state === "live" && <span className="h-2 w-2 animate-pulse rounded-full bg-white" />}
-          {badge.label}
-        </span>
-      </header>
+    <main className="fixed inset-0 overflow-hidden bg-black text-white">
+      {/* Full-screen, live only: no controls, no seeking. */}
+      <video
+        ref={videoRef}
+        autoPlay
+        playsInline
+        muted={muted}
+        className="absolute inset-0 h-full w-full object-contain"
+        aria-label="Siaran langsung"
+      />
 
-      <section className="flex flex-1 items-center justify-center px-0 pb-4 sm:px-6">
-        <div className="relative aspect-video w-full max-w-5xl overflow-hidden bg-zinc-900 sm:rounded-xl">
-          {/* Live only: no controls, no seeking. */}
-          <video
-            ref={videoRef}
-            autoPlay
-            playsInline
-            muted={muted}
-            className="h-full w-full object-contain"
-            aria-label="Siaran langsung"
-          />
-
-          {state !== "live" && (
-            <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 p-6 text-center">
-              {state === "offline" ? (
-                <>
-                  <p className="text-base font-medium">Siaran belum dimulai</p>
-                  <p className="text-sm text-zinc-400">Halaman ini akan tersambung otomatis saat siaran mulai.</p>
-                </>
-              ) : (
-                <p className="text-sm text-zinc-300">{badge.label}</p>
-              )}
-            </div>
-          )}
-
-          {state === "live" && muted && (
-            <button
-              type="button"
-              onClick={unmute}
-              className="absolute bottom-4 left-1/2 -translate-x-1/2 rounded-full bg-white px-5 py-2.5 text-sm font-semibold text-black shadow-lg hover:bg-zinc-200 focus:outline-none focus-visible:ring-4 focus-visible:ring-white/50"
-            >
-              🔊 Aktifkan Suara
-            </button>
+      {state !== "live" && (
+        <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 p-6 text-center">
+          {state === "offline" ? (
+            <>
+              <p className="text-lg font-medium">Siaran belum dimulai</p>
+              <p className="text-sm text-zinc-400">Halaman ini akan tersambung otomatis saat siaran mulai.</p>
+            </>
+          ) : (
+            <p className="text-sm text-zinc-300">{badge.label}</p>
           )}
         </div>
-      </section>
+      )}
+
+      {/* Floating top bar */}
+      <div className="absolute inset-x-0 top-0 flex items-start justify-between gap-3 bg-linear-to-b from-black/60 to-transparent px-4 pb-8 pt-[max(1rem,env(safe-area-inset-top))]">
+        <div className="flex items-center gap-3">
+          <h1 className="text-base font-semibold tracking-tight drop-shadow">Pantau Live</h1>
+          <span
+            className={`inline-flex items-center gap-2 rounded-full px-3 py-1 text-xs font-bold uppercase ${badge.className}`}
+            aria-live="polite"
+          >
+            {state === "live" && <span className="h-2 w-2 animate-pulse rounded-full bg-white" />}
+            {badge.label}
+          </span>
+        </div>
+        <FullscreenButton />
+      </div>
+
+      {state === "live" && muted && (
+        <button
+          type="button"
+          onClick={unmute}
+          className="absolute bottom-[max(1.5rem,env(safe-area-inset-bottom))] left-1/2 flex -translate-x-1/2 items-center gap-2 rounded-full bg-white px-6 py-3 text-sm font-semibold text-black shadow-xl hover:bg-zinc-200 focus:outline-none focus-visible:ring-4 focus-visible:ring-white/50"
+        >
+          <Icon d={ICONS.volume} className="h-5 w-5" />
+          Aktifkan Suara
+        </button>
+      )}
     </main>
   );
 }

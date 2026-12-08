@@ -5,8 +5,10 @@ Deploy: Vercel → https://pantau.arsyadkamaluddin.com
 
 | Halaman | Fungsi |
 |---|---|
-| `/` | Penonton: WHEP player, status Live / Offline / Menyambung ulang, tombol **Aktifkan Suara**, auto-reconnect |
-| `/cam` | Broadcaster: password → kamera 1280×720@30fps → WHIP publish (H.264 diutamakan, maks 2,5 Mbps) |
+| `/` | Penonton layar penuh: WHEP player, status Live / Offline / Menyambung ulang, tombol melayang **Aktifkan Suara** + layar penuh, auto-reconnect |
+| `/cam` | Broadcaster layar penuh: password → kamera 1280×720@30fps → WHIP publish (H.264 diutamakan, maks 2,5 Mbps), tombol melayang ganti kamera (depan/belakang, tanpa memutus siaran) |
+
+Favicon dan apple-touch-icon sama dengan portofolio (`app/icon.png`, `app/apple-icon.png`). OG image 1200×630 dibuat dari `app/opengraph-image.tsx`.
 
 WebRTC memakai `RTCPeerConnection` bawaan browser (tanpa SDK), lihat [lib/webrtc.ts](lib/webrtc.ts).
 URL WHIP/WHEP dan ICE server diambil dari backend (`GET /api/config`).

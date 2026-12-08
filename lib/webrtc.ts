@@ -9,6 +9,29 @@ export const VIDEO_CONSTRAINTS: MediaTrackConstraints = {
   frameRate: { ideal: 30, max: 30 },
 };
 const VIDEO_MAX_BITRATE = 2_500_000; // bps; the browser's congestion control can still go lower
+
+const openVideo = (c: MediaTrackConstraints) =>
+  navigator.mediaDevices.getUserMedia({ video: { ...VIDEO_CONSTRAINTS, ...c } }).then((s) => s.getVideoTracks()[0]);
+
+// Next camera after `current` (already stopped): flip front/back on phones, else cycle devices (laptops).
+export async function nextCameraTrack(current: MediaTrackSettings): Promise<MediaStreamTrack> {
+  if (current.facingMode === "user" || current.facingMode === "environment") {
+    try {
+      return await openVideo({ facingMode: { exact: current.facingMode === "user" ? "environment" : "user" } });
+    } catch {
+      // no camera on the other side: fall back to cycling devices
+    }
+  }
+  const cams = (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === "videoinput");
+  const next = cams[(cams.findIndex((c) => c.deviceId === current.deviceId) + 1) % cams.length];
+  return openVideo({ deviceId: { exact: next.deviceId } });
+}
+
+export const reopenCamera = (deviceId?: string) => openVideo(deviceId ? { deviceId: { exact: deviceId } } : {});
+
+export async function countCameras(): Promise<number> {
+  return (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === "videoinput").length;
+}
 const ICE_GATHER_TIMEOUT_MS = 2000;
 
 export type ClientConfig = { whipUrl: string; whepUrl: string; iceServers: RTCIceServer[] };

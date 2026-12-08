@@ -1,11 +1,15 @@
 "use client";
 
 import { useEffect, useRef, useState, type FormEvent } from "react";
+import { FAB, FullscreenButton, Icon, ICONS } from "@/components/ui";
 import {
   checkBroadcastToken,
+  countCameras,
   getConfig,
   HttpError,
+  nextCameraTrack,
   publishWHIP,
+  reopenCamera,
   VIDEO_CONSTRAINTS,
   type Session,
 } from "@/lib/webrtc";
@@ -22,6 +26,8 @@ const CONN_LABEL: Record<Conn, string> = {
   closed: "Siaran berhenti",
 };
 
+const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
+
 export default function CamPage() {
   const videoRef = useRef<HTMLVideoElement>(null);
   const streamRef = useRef<MediaStream | null>(null);
@@ -31,6 +37,8 @@ export default function CamPage() {
   const [password, setPassword] = useState("");
   const [token, setToken] = useState<string | null>(null);
   const [cameraOn, setCameraOn] = useState(false);
+  const [canSwitch, setCanSwitch] = useState(false);
+  const [mirror, setMirror] = useState(false);
   const [live, setLive] = useState(false);
   const [conn, setConn] = useState<Conn>("idle");
   const [busy, setBusy] = useState(false);
@@ -58,6 +66,13 @@ export default function CamPage() {
     };
   }, []);
 
+  const showStream = (stream: MediaStream) => {
+    streamRef.current = stream;
+    if (videoRef.current) videoRef.current.srcObject = stream;
+    // Mirror the self-view like a selfie camera; viewers always get the unmirrored image.
+    setMirror(stream.getVideoTracks()[0]?.getSettings().facingMode !== "environment");
+  };
+
   const login = async (e: FormEvent) => {
     e.preventDefault();
     setBusy(true);
@@ -80,18 +95,52 @@ export default function CamPage() {
     }
     setBusy(true);
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({
-        video: VIDEO_CONSTRAINTS,
-        audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
-      });
-      streamRef.current = stream;
-      if (videoRef.current) videoRef.current.srcObject = stream;
+      showStream(
+        await navigator.mediaDevices.getUserMedia({
+          video: { ...VIDEO_CONSTRAINTS, facingMode: "user" },
+          audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+        }),
+      );
       setCameraOn(true);
+      setCanSwitch((await countCameras()) > 1); // device list is only complete after permission
     } catch (e) {
-      setError(`Tidak bisa membuka kamera/mikrofon: ${e instanceof Error ? e.message : e}`);
+      setError(`Tidak bisa membuka kamera/mikrofon: ${errText(e)}`);
     } finally {
       setBusy(false);
     }
+  };
+
+  const switchCamera = async () => {
+    const stream = streamRef.current;
+    const old = stream?.getVideoTracks()[0];
+    if (!stream || !old) return;
+    setBusy(true);
+    setError("");
+    const settings = old.getSettings();
+    old.stop(); // many phones cannot open two cameras at once
+    let track: MediaStreamTrack;
+    try {
+      track = await nextCameraTrack(settings);
+    } catch (e) {
+      setError(`Gagal ganti kamera: ${errText(e)}`);
+      try {
+        track = await reopenCamera(settings.deviceId);
+      } catch {
+        setBusy(false);
+        return;
+      }
+    }
+    showStream(new MediaStream([track, ...stream.getAudioTracks()]));
+    // While live, swap the outgoing track in place: no renegotiation, viewers stay connected.
+    try {
+      await sessionRef.current?.pc
+        .getTransceivers()
+        .find((t) => t.receiver.track.kind === "video")
+        ?.sender.replaceTrack(track);
+    } catch (e) {
+      setError(`Gagal ganti kamera: ${errText(e)}`);
+    }
+    setBusy(false);
   };
 
   const stopCamera = () => {
@@ -132,14 +181,14 @@ export default function CamPage() {
     } catch (e) {
       setConn("idle");
       if (e instanceof HttpError && e.status === 401) setError("Token ditolak server.");
-      else setError(`Gagal mulai siaran: ${e instanceof Error ? e.message : e}`);
+      else setError(`Gagal mulai siaran: ${errText(e)}`);
     } finally {
       setBusy(false);
     }
   };
 
-  const btn =
-    "rounded-lg px-5 py-3 text-sm font-semibold disabled:opacity-50 focus:outline-none focus-visible:ring-4 focus-visible:ring-white/40";
+  const pill =
+    "rounded-full px-7 py-3.5 text-sm font-semibold shadow-xl disabled:opacity-50 focus:outline-none focus-visible:ring-4 focus-visible:ring-white/50";
 
   if (!token) {
     return (
@@ -163,7 +212,11 @@ export default function CamPage() {
               {error}
             </p>
           )}
-          <button type="submit" disabled={busy} className={`${btn} w-full bg-red-600 hover:bg-red-500`}>
+          <button
+            type="submit"
+            disabled={busy}
+            className="w-full rounded-lg bg-red-600 px-5 py-3 text-sm font-semibold hover:bg-red-500 disabled:opacity-50 focus:outline-none focus-visible:ring-4 focus-visible:ring-white/40"
+          >
             {busy ? "Memeriksa…" : "Masuk"}
           </button>
         </form>
@@ -172,55 +225,73 @@ export default function CamPage() {
   }
 
   return (
-    <main className="flex min-h-dvh flex-col bg-black text-white">
-      <header className="flex items-center justify-between px-4 py-3 sm:px-6">
-        <h1 className="text-lg font-semibold tracking-tight">Kamera Siaran</h1>
-        <span
-          aria-live="polite"
-          className={`rounded-full px-3 py-1 text-xs font-bold uppercase ${conn === "connected" ? "bg-red-600" : "bg-zinc-700"}`}
-        >
-          {CONN_LABEL[conn]}
-        </span>
-      </header>
+    <main className="fixed inset-0 overflow-hidden bg-black text-white">
+      <video
+        ref={videoRef}
+        autoPlay
+        playsInline
+        muted
+        className={`absolute inset-0 h-full w-full object-contain ${mirror ? "-scale-x-100" : ""}`}
+        aria-label="Pratinjau kamera"
+      />
+      {!cameraOn && <p className="absolute inset-0 flex items-center justify-center text-sm text-zinc-400">Kamera mati</p>}
 
-      <section className="flex flex-1 flex-col items-center gap-4 px-0 pb-6 sm:px-6">
-        <div className="relative aspect-video w-full max-w-4xl overflow-hidden bg-zinc-900 sm:rounded-xl">
-          <video ref={videoRef} autoPlay playsInline muted className="h-full w-full object-contain" aria-label="Pratinjau kamera" />
-          {!cameraOn && (
-            <p className="absolute inset-0 flex items-center justify-center text-sm text-zinc-400">Kamera mati</p>
-          )}
+      {/* Floating top bar */}
+      <div className="absolute inset-x-0 top-0 flex items-start justify-between gap-3 bg-linear-to-b from-black/60 to-transparent px-4 pb-8 pt-[max(1rem,env(safe-area-inset-top))]">
+        <div className="flex items-center gap-3">
+          <h1 className="text-base font-semibold tracking-tight drop-shadow">Kamera Siaran</h1>
+          <span
+            aria-live="polite"
+            className={`inline-flex items-center gap-2 rounded-full px-3 py-1 text-xs font-bold uppercase ${conn === "connected" ? "bg-red-600" : "bg-zinc-700/80"}`}
+          >
+            {conn === "connected" && <span className="h-2 w-2 animate-pulse rounded-full bg-white" />}
+            {CONN_LABEL[conn]}
+          </span>
         </div>
+        <FullscreenButton />
+      </div>
 
+      {/* Floating bottom controls */}
+      <div className="absolute inset-x-0 bottom-0 flex flex-col items-center gap-3 bg-linear-to-t from-black/60 to-transparent px-4 pt-10 pb-[max(1.5rem,env(safe-area-inset-bottom))]">
         {error && (
-          <p role="alert" className="px-4 text-center text-sm text-red-400">
+          <p role="alert" className="max-w-md rounded-lg bg-red-600/90 px-4 py-2 text-center text-sm">
             {error}
           </p>
         )}
-
-        <div className="flex flex-wrap justify-center gap-3 px-4">
-          {!cameraOn && (
-            <button type="button" onClick={startCamera} disabled={busy} className={`${btn} bg-white text-black hover:bg-zinc-200`}>
-              Nyalakan Kamera
-            </button>
-          )}
-          {cameraOn && !live && (
-            <>
-              <button type="button" onClick={startLive} disabled={busy} className={`${btn} bg-red-600 hover:bg-red-500`}>
+        <div className="grid w-full max-w-sm grid-cols-[3rem_1fr_3rem] items-center gap-4">
+          <div>
+            {cameraOn && canSwitch && (
+              <button type="button" onClick={switchCamera} disabled={busy} className={FAB} aria-label="Ganti kamera" title="Ganti kamera">
+                <Icon d={ICONS.switchCamera} />
+              </button>
+            )}
+          </div>
+          <div className="flex justify-center">
+            {!cameraOn && (
+              <button type="button" onClick={startCamera} disabled={busy} className={`${pill} bg-white text-black hover:bg-zinc-200`}>
+                Nyalakan Kamera
+              </button>
+            )}
+            {cameraOn && !live && (
+              <button type="button" onClick={startLive} disabled={busy} className={`${pill} bg-red-600 hover:bg-red-500`}>
                 {busy ? "Memulai…" : "Mulai Siaran"}
               </button>
-              <button type="button" onClick={stopCamera} disabled={busy} className={`${btn} bg-zinc-700 hover:bg-zinc-600`}>
-                Matikan Kamera
+            )}
+            {live && (
+              <button type="button" onClick={stopLive} className={`${pill} bg-white text-black hover:bg-zinc-200`}>
+                Berhenti Siaran
               </button>
-            </>
-          )}
-          {live && (
-            <button type="button" onClick={stopLive} className={`${btn} bg-zinc-200 text-black hover:bg-white`}>
-              Berhenti Siaran
-            </button>
-          )}
+            )}
+          </div>
+          <div>
+            {cameraOn && !live && (
+              <button type="button" onClick={stopCamera} disabled={busy} className={FAB} aria-label="Matikan kamera" title="Matikan kamera">
+                <Icon d={ICONS.power} />
+              </button>
+            )}
+          </div>
         </div>
-        <p className="px-4 text-center text-xs text-zinc-500">Profil: 1280×720 · 30 fps · maks 2,5 Mbps · tanpa rekaman</p>
-      </section>
+      </div>
     </main>
   );
 }
